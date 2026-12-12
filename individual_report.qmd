@@ -285,7 +285,6 @@ knitr::kable(
   align = c("c", "l", "r", "r", "r", "r")
 )
 
-
 get_stat <- function(year, variable, statistic = "Mean") {
   desc_stats |>
     dplyr::filter(

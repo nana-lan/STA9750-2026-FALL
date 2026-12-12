@@ -26,6 +26,8 @@ website:
     
 format:
   html:
+    date: last-modified
+    date-format: "MMMM D, YYYY"
     theme: lumen
     toc: false
     code-fold: true

@@ -1,0 +1,598 @@
+---
+title: "Individual Report"
+author: "Wen-Lan Cheng"
+date: last-modified
+date-format: "YYYY-MM-DD"
+format:
+  html:
+    theme: lumen
+    css: custom.css
+    toc: true               
+    toc-location: left     
+    toc-depth: 3          
+    smooth-scroll: true
+    code-fold: true
+    code-summary: "Show the code"
+    code-copy: hover
+---
+
+## Motivation & OQ/SQ
+Our group's final project focuses on adult obesity in New York City (NYC). We chose this topic after reading a report published by the Organisation for Economic Co-operation and Development (OECD). According to [Health at a Glance 2025](https://www.oecd.org/en/publications/health-at-a-glance-2025_8f9e3f98-en/full-report/overweight-and-obesity_0bf9c422.html), more than half of people aged 15 and over in OECD countries were overweight or obese in 2023 or the latest available year. The report also showed that the obesity rate in the United States was already higher than the OECD average in 2003 and continued to increase over the following two decades, exceeding 30% by 2023. According to [America's Health Rankings by the United Health Foundation](https://www.americashealthrankings.org/explore/measures/Obesity), Alabama had the highest adult obesity rate in 2025 at 39.7%, while New York and New Jersey had rates of 28.5% and 27.0%, respectively.
+
+Although New York State had a lower obesity rate than many other states, obesity remains an important public health concern. Since we currently live in NYC, we were particularly interested in understanding obesity patterns across different neighborhoods. Besides, because NYC is a diverse city with different social, economic, and environmental conditions, this project may help explain why obesity prevalence differs across neighborhoods. In addition, examining these differences before and after the COVID-19 pandemic may help us better understand how obesity patterns changed over time. Understanding these patterns can also help public health planners identify neighborhoods where further research and resources may be needed.
+
+Instead of focusing only on obesity rates, we wanted to explore several factors that might be associated with adult obesity, including mental health, health behaviors, the built environment, and demographic characteristics. Before starting our analysis, we reviewed previous studies on obesity in the United States. Some studies found that neighborhoods with higher obesity rates tended to have lower incomes and fewer food and fitness resources. Other research suggested that people with obesity were more likely to experience depression later in life. In addition, researchers found that adults under stay-at-home orders gained weight during the COVID-19 pandemic. However, many previous studies focused on individual factors, a single time period, or broader geographic areas. Those researches couldn’t show whether the links themselves changed across COVID in the same neighborhoods.
+
+To explore whether the relationships between obesity and these factors changed before and after the pandemic across NYC neighborhoods, our overarching question is:
+**How have health, behavioral, built environment, and socio-demographic drivers of adult obesity in NYC evolved from the pre-pandemic to post-pandemic era?**
+We split this overarching question out to five specific questions in detail. The period we focused on is 2019, 2021, and 2023, which represents before, during and after Covid-19 pandemic separately. The specific question I represented is: 
+**How does neighborhood depression rates correlate with adult obesity across NYC, and does healthcare access amplify or mitigate this relationship pre- vs. post-pandemic?**
+In this project, I will analyze the relationship between obesity rate and depression in each neighborhood in New York City, and see whether the healthcare access gap affects this relationship.
+
+## Data integration
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+#| include: false
+
+library(tidyverse)
+library(janitor)
+library(sf)
+library(tigris)
+library(fixest)
+library(lme4)
+
+# Read and clean PLACES data
+# NYC county FIPS
+nyc_fips <- c(36005, 36047, 36061, 36081, 36085)
+
+read_places <- function(path, period_name) {
+  
+  read_csv(
+    path,
+    col_types = cols(
+      TractFIPS = col_character()
+    ),
+    show_col_types = FALSE
+  ) |>
+    clean_names() |>
+    filter(
+      state_abbr == "NY",
+      county_fips %in% nyc_fips
+    ) |>
+    transmute(
+      tract_fips,
+      county_name,
+      total_population,
+      obesity = obesity_crude_prev,
+      depression = depression_crude_prev,
+      uninsured = access2_crude_prev,
+      checkup = checkup_crude_prev,
+      period = period_name
+    )
+}
+
+# Read 2019, 2021, and 2023 data
+d19 <- read_places(
+  "PLACES__Census_Tract_Data_(GIS_Friendly_Format),_2021_release_20261129.csv",
+  "2019"
+)
+
+d21 <- read_places(
+  "PLACES__Census_Tract_Data_(GIS_Friendly_Format),_2023_release_20261129.csv",
+  "2021"
+)
+
+d23 <- read_places(
+  "PLACES__Census_Tract_Data_(GIS_Friendly_Format),_2025_release_20261129.csv",
+  "2023"
+)
+
+# Create panel data
+# Keep only census tracts appearing in all three periods
+panel <- bind_rows(d19, d21, d23) |>
+  group_by(tract_fips) |>
+  filter(n_distinct(period) == 3) |>
+  ungroup() |>
+  mutate(
+    year = factor(
+      period,
+      levels = c("2019", "2021", "2023")
+    ),
+    
+    # Mean-centered variables
+    dep_c = scale(depression, scale = FALSE)[, 1],
+    unins_c = scale(uninsured, scale = FALSE)[, 1],
+    
+    # Divide healthcare access gap into three groups
+    access_group = ntile(uninsured, 3) |>
+      factor(
+        labels = c("Low gap", "Mid", "High gap")
+      )
+  )
+
+
+# Read UHF boundaries
+uhf <- sf::st_read("UHF42.geo.json") |>
+  sf::st_transform(2263) |>
+  dplyr::filter(as.character(GEOCODE) != "0")
+
+
+# Download 2020 NYC census tracts
+tr20 <- tigris::tracts(
+  state = "NY",
+  county = c(
+    "Bronx",
+    "Kings",
+    "New York",
+    "Queens",
+    "Richmond"
+  ),
+  year = 2020,
+  cb = TRUE
+) |>
+  sf::st_transform(2263)
+
+# Match each census tract to a UHF area
+xwalk <- tr20 |>
+  sf::st_point_on_surface() |>
+  sf::st_join(uhf) |>
+  sf::st_drop_geometry() |>
+  dplyr::select(
+    GEOID,
+    uhf_code = GEOCODE,
+    uhf_name = GEONAME,
+    borough = BOROUGH
+  )
+
+# Aggregate census tract data to UHF level using population-weighted averages
+uhf_df <- panel |>
+  left_join(
+    xwalk,
+    by = c("tract_fips" = "GEOID")
+  ) |>
+  filter(!is.na(uhf_code)) |>
+  group_by(
+    uhf_code,
+    uhf_name,
+    borough,
+    period
+  ) |>
+  summarise(
+    n_tracts = n(),
+    pop = sum(total_population, na.rm = TRUE),
+    
+    across(
+      c(
+        obesity,
+        depression,
+        uninsured,
+        checkup
+      ),
+      ~ weighted.mean(
+        .x,
+        total_population,
+        na.rm = TRUE
+      )
+    ),
+    
+    .groups = "drop"
+  )
+
+# Convert UHF data from long to wide format
+chg <- uhf_df |>
+  select(
+    uhf_code,
+    uhf_name,
+    borough,
+    period,
+    obesity,
+    depression,
+    uninsured,
+    pop
+  ) |>
+  pivot_wider(
+    id_cols = c(
+      uhf_code,
+      uhf_name,
+      borough
+    ),
+    names_from = period,
+    values_from = c(
+      obesity,
+      depression,
+      uninsured,
+      pop
+    ),
+    names_glue = "{.value}_{period}"
+  ) |>
+  mutate(
+    # 2019 -> 2021
+    d_obesity_19_21 = obesity_2021 - obesity_2019,
+    d_dep_19_21 = depression_2021 - depression_2019,
+    
+    # 2021 -> 2023
+    d_obesity_21_23 = obesity_2023 - obesity_2021,
+    d_dep_21_23 = depression_2023 - depression_2021,
+    
+    # Overall change: 2019 -> 2023
+    d_obesity_19_23 = obesity_2023 - obesity_2019,
+    d_dep_19_23 = depression_2023 - depression_2019
+  )
+```
+For my specific question, I mainly used [CDC PLACES data](https://www.cdc.gov/places) and [United Hospital Fund (UHF) geographic data](https://github.com/nycehs/NYC_geography/blob/master/UHF42.geo.json). CDC PLACES provides model-based estimates of adult obesity, depression prevalence, and uninsured rates at the census tract level. I used the uninsured rate as a proxy for healthcare access, assuming that a higher uninsured rate indicates a larger healthcare access gap. The UHF geographic data contains the boundaries of 42 UHF areas across New York City's five boroughs. These boundaries allowed me to analyze obesity and depression patterns at a broader neighborhood level.
+
+First, I imported the CDC PLACES CSV files for 2019, 2021, and 2023. Since our project focuses only on New York City, I used `filter()` to keep census tracts in the *Bronx*, *Brooklyn*, *Manhattan*, *Queens*, and *Staten Island*. Next, I used `bind_rows()` to combine the data from the three years into one data set, and I grouped observations by census tract ID and used `filter(n_distinct(period) == 3)` to keep only census tracts that appeared in all three periods. This helped create a more consistent data set for comparing different years.
+
+However, one challenge was that census tract boundaries changed between different data releases, making geographic matching more difficult. To connect the census tract data with UHF areas, I obtained 2020 NYC census tract boundaries and used spatial matching to identify the UHF area associated with each census tract. I then used `left_join()` to combine the geographic information with the CDC PLACES data set.
+
+After matching the data sets, I grouped the observations by UHF area and year. Since census tracts have different population sizes, using a simple average could give smaller census tracts the same influence as larger ones. Therefore, population-weighted averages were used to calculate obesity, depression, and uninsured rates at the UHF level.
+
+Finally, I used the integrated data to compare the relationship between depression and obesity in 2019 and 2023. I also divided census tract observations into three groups based on uninsured rates (low, medium, and high healthcare access gaps) to examine whether the depression–obesity relationship differed across these groups. 
+
+## Exploratory Data Analysis
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+library(dplyr)
+library(tidyr)
+library(knitr)
+
+desc_stats <- uhf_df |>
+  group_by(period) |>
+  summarise(
+    across(
+      c(obesity, depression, uninsured),
+      list(
+        Mean = ~mean(.x, na.rm = TRUE),
+        SD = ~sd(.x, na.rm = TRUE),
+        Min = ~min(.x, na.rm = TRUE),
+        Max = ~max(.x, na.rm = TRUE)
+      ),
+      .names = "{.col}_{.fn}"
+    ),
+    n_uhf = n_distinct(uhf_code),
+    .groups = "drop"
+  ) |>
+  pivot_longer(
+    cols = -c(period, n_uhf),
+    names_to = c("Variable", "Statistic"),
+    names_pattern = "^(obesity|depression|uninsured)_(Mean|SD|Min|Max)$",
+    values_to = "Value"
+  ) |>
+  pivot_wider(
+    names_from = Statistic,
+    values_from = Value
+  ) |>
+  mutate(
+    across(c(Mean, SD, Min, Max), ~round(.x, 2)),
+    Variable = recode(
+      Variable,
+      obesity = "Adult obesity prevalence (%)",
+      depression = "Depression prevalence (%)",
+      uninsured = "Uninsured rate (%)"
+    )
+  ) |>
+  select(period, Variable, Mean, SD, Min, Max)
+
+knitr::kable(
+  desc_stats,
+  format = "pipe",
+  caption = "Table 1: Descriptive Statistics by Year (UHF Level)",
+  align = c("c", "l", "r", "r", "r", "r")
+)
+
+
+get_stat <- function(year, variable, statistic = "Mean") {
+  desc_stats |>
+    dplyr::filter(
+      as.character(period) == year,
+      Variable == variable
+    ) |>
+    dplyr::pull(dplyr::all_of(statistic)) |>
+    round(2)
+}
+```
+
+Before conducting the correlation analysis, I calculated descriptive statistics to better understand the distribution of adult obesity, depression, and uninsured rates across NYC UHF areas in 2019, 2021, and 2023.
+
+Table 1 indicates that the average obesity prevalence **increased from `r get_stat("2019", "Adult obesity prevalence (%)")`% in 2019 to `r get_stat("2021", "Adult obesity prevalence (%)")`% in 2021, before declining to `r get_stat("2023", "Adult obesity prevalence (%)")`% in 2023**. Depression prevalence showed a similar pattern, **increasing from `r get_stat("2019", "Depression prevalence (%)")`% to `r get_stat("2021", "Depression prevalence (%)")`% and then decreasing to `r get_stat("2023", "Depression prevalence (%)")`%**. In contrast, the average uninsured rate **consistently decreased from `r get_stat("2019", "Uninsured rate (%)")`% in 2019 to `r get_stat("2021", "Uninsured rate (%)")`% in 2021 and `r get_stat("2023", "Uninsured rate (%)")`% in 2023**, showing a different trend from obesity and depression prevalence.
+
+Although obesity prevalence and depression prevalence followed similar overall trends, this does not necessarily mean they were positively correlated across neighborhoods. To further examine the relationship between depression and obesity, I created several visualizations to explore their associations across NYC neighborhoods.
+
+## Data Analysis & visualization
+### Adult obesity prevalence in NYC
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+#| fig-width: 10
+#| fig-height: 14
+#| out-width: 100%
+
+chg |>
+  ggplot(
+    aes(
+      y = fct_reorder(uhf_name, obesity_2023)
+    )
+  ) +
+  
+  # Line from 2019 to 2023
+  geom_segment(
+    aes(
+      x = obesity_2019,
+      xend = obesity_2023,
+      yend = uhf_name
+    ),
+    color = "grey70"
+  ) +
+  
+  # 2019
+  geom_point(
+    aes(x = obesity_2019),
+    color = "steelblue",
+    size = 2
+  ) +
+  
+  # 2021
+  geom_point(
+    aes(x = obesity_2021),
+    color = "grey30",
+    size = 2
+  ) +
+  
+  # 2023
+  geom_point(
+    aes(x = obesity_2023),
+    color = "firebrick",
+    size = 2
+  ) +
+  
+  labs(
+    x = "Adult obesity prevalence (%)",
+    y = NULL,
+    title = "Figure 1: Adult Obesity Prevalence by UHF",
+    subtitle = "Blue = 2019, Gray = 2021, Red = 2023"
+  ) +
+  theme_minimal() +
+  
+  theme(
+    axis.text.y = element_text(size = 10),
+    axis.text.x = element_text(size = 10),
+    plot.title = element_text(size = 14)
+  )
+```
+Before analyzing the relationship between obesity and depression, I’d like to explore how adult obesity prevalence changed across UHF areas before, during, and after the COVID-19 pandemic. As shown in Figure 1, blue, gray, and red represent 2019, 2021, and 2023, respectively. The results showed that **obesity prevalence increased in 32 UHF areas from 2019 to 2021**, followed by a decline after the pandemic. In addition, **32 UHF areas had lower obesity prevalence in 2023 than in 2019**. Hunts Point–Mott Haven in the South Bronx had the highest adult obesity prevalence, while Lower Manhattan had the lowest.
+
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+# Calculate a label position for each borough
+map_df <- uhf |>
+  left_join(
+    chg,
+    by = c("GEOCODE" = "uhf_code")
+  )
+borough_labels <- map_df |>
+  group_by(borough) |>
+  summarise(
+    geometry = st_union(geometry),
+    .groups = "drop"
+  ) |>
+  st_point_on_surface()
+
+# Plot the map
+ggplot(map_df) +
+  geom_sf(
+    aes(fill = d_obesity_19_23),
+    color = "white",
+    linewidth = 0.2
+  ) +
+  geom_sf_text(
+    data = borough_labels,
+    aes(label = borough),
+    size = 3.5,
+    fontface = "bold",
+    color = "black",
+    check_overlap = TRUE
+  ) +
+  scale_fill_gradient2(
+    low = "steelblue",
+    mid = "white",
+    high = "firebrick",
+    midpoint = 0,
+    na.value = "grey85"
+  ) +
+  labs(
+    title = "Figure 2: Change in Adult Obesity Across NYC",
+    subtitle = "2019–2023",
+    fill = "Obesity change (pp)"
+  ) +
+  theme_void()
+```
+To better understand how obesity rates change in each UHF area before and after the pandemic, I also created a map showing the change in obesity prevalence between 2019 and 2023. As shown in the map, most UHF areas in Staten Island had higher obesity prevalence in 2023 than in 2019. In contrast, most areas in Manhattan experienced a decline, especially in Upper Manhattan. Overall, this map complements Figure 1 by showing where these changes occurred geographically. These findings are also consistent with previous research reporting weight gain during COVID-19 stay-at-home orders. One possible explanation is that people spent more time at home and had fewer opportunities for outdoor physical activity. However, our analysis cannot confirm whether these factors caused the observed changes in obesity prevalence.
+
+### Relationship between adult obesity prevalence and depression prevalence in NYC
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+cor_summary <- uhf_df |>
+  dplyr::filter(period %in% c("2019", "2023")) |>
+  dplyr::group_by(period) |>
+  dplyr::summarise(
+    correlation = cor(
+      depression,
+      obesity,
+      use = "complete.obs",
+      method = "pearson"
+    ),
+    .groups = "drop"
+  )
+
+get_cor <- function(year) {
+  cor_summary |>
+    dplyr::filter(period == year) |>
+    dplyr::pull(correlation) |>
+    round(2)
+}
+
+uhf_df |>
+  filter(period %in% c("2019", "2023")) |>
+  ggplot(
+    aes(
+      x = depression,
+      y = obesity,
+      color = borough,
+      size = pop
+    )
+  ) +
+  geom_point(alpha = 0.7) +
+  geom_smooth(
+    method = "lm",
+    se = FALSE,
+    color = "black",
+    linewidth = 0.8
+  ) +
+  facet_wrap(~ period) +
+  scale_size_continuous(
+    labels = scales::comma
+  ) +
+  labs(
+    title = "Figure 3: Neighborhood Depression and Adult Obesity",
+    subtitle = stringr::str_wrap(
+      "Comparison of pre-pandemic (2019) and post-pandemic (2023) UHF areas",
+      width = 55
+    ),
+    x = "Depression prevalence (%)",
+    y = "Adult obesity prevalence (%)",
+    color = "Borough",
+    size = "Population"
+  ) +
+  theme_minimal()
+```
+Next, I examined the relationship between depression and obesity and compared the results before and after the pandemic. In Figure 3, each circle represents a UHF area. The size of the circle represents its population, while the color indicates the borough. The results showed a **weak negative correlation** between depression and obesity in both years, with **correlation coefficients of `r get_cor("2019")` in 2019 and `r get_cor("2023")` in 2023**. Although the negative correlation was slightly stronger in 2023, the relationship remained weak. 
+
+However, when looking at the colors in Figure 3, we can see that UHF areas from the same borough tend to cluster together. This suggests that the relationship between depression and obesity may differ across boroughs. For example, UHF areas in the Bronx generally have both higher obesity and depression prevalence, while Manhattan tends to have higher depression prevalence but lower obesity prevalence. This difference became more noticeable in 2023. Meanwhile, Queens generally has lower depression prevalence than Manhattan and the Bronx, while Brooklyn and Staten Island fall between these groups.
+
+Overall, these patterns suggest that the relationship between depression and obesity is not the same across NYC. Other factors, such as healthcare access, may help explain these differences, which I will explore in the next analysis.
+
+### The change of the relationship between depression and obesity across healthcare access groups
+```{r}
+#| echo: false
+#| warning: false
+#| message: false
+
+slope_summary <- panel |>
+  filter(
+    period %in% c("2019", "2023"),
+    !is.na(obesity),
+    !is.na(depression),
+    !is.na(access_group)
+  ) |>
+  group_by(period, access_group) |>
+  group_modify(~ tibble(
+    slope = unname(coef(
+      lm(obesity ~ depression, data = .x)
+    )[2])
+  )) |>
+  ungroup()
+
+slope_diff <- slope_summary |>
+  filter(access_group %in% c("Low gap", "High gap")) |>
+  select(period, access_group, slope) |>
+  tidyr::pivot_wider(
+    names_from = access_group,
+    values_from = slope
+  ) |>
+  mutate(
+    difference = `High gap` - `Low gap`
+  )
+
+get_slope_diff <- function(year) {
+  slope_diff |>
+    filter(period == year) |>
+    pull(difference) |>
+    round(2)
+}
+
+panel |>
+  filter(period %in% c("2019", "2023")) |>
+  ggplot(
+    aes(
+      x = depression,
+      y = obesity,
+      color = access_group
+    )
+  ) +
+  geom_smooth(
+    method = "lm",
+    se = TRUE,
+    linewidth = 1.2,
+    alpha = 0.15
+  ) +
+  facet_wrap(~ period) +
+  labs(
+    title = stringr::str_wrap("Figure 4: Healthcare Access and the Depression–Obesity Relationship", width = 55
+    ),
+    subtitle = "Comparison of 2019 and 2023",
+    x = "Depression prevalence (%)",
+    y = "Adult obesity prevalence (%)",
+    color = "Healthcare access gap"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(size = 10),
+    legend.position = "bottom"
+  )
+```
+Finally, I examined how the relationship between depression and obesity differed across healthcare access groups. In Figure 4, red, green, and blue represent low, medium, and high healthcare access gaps, respectively. These groups were based on uninsured rates, with higher uninsured rates indicating larger healthcare access gaps. The results showed that **areas with high healthcare access gaps had a positive relationship between depression and obesity, while areas with low access gaps showed a negative relationship in both 2019 and 2023**. Interestingly, the medium-gap group (green) shifted from a negative slope in 2019 to a positive slope in 2023, while the low-gap slope became noticeably steeper.
+
+Consequently, the difference between the high-gap and low-gap slopes **increased from `r get_slope_diff("2019")` in 2019 to `r get_slope_diff("2023")` in 2023**, meaning that the relationship between depression and obesity diverged further after the pandemic. Overall, these findings suggest that healthcare access moderates the link between depression and obesity, with disparities becoming widened in 2023.
+
+## Conclusion
+Through this study, I examined the relationship between depression and adult obesity across NYC neighborhoods before and after the COVID-19 pandemic, with a focus on healthcare access.
+
+The findings suggest that the relationship between depression and adult obesity is more complex than a single citywide correlation can capture. Although the overall association was weakly negative, distinct patterns emerged across boroughs and healthcare access groups, showing that relying solely on aggregate correlations can mask critical neighborhood-level disparities.
+
+More importantly, healthcare access appears to shape how depression and obesity intersect across NYC, particularly in the post-pandemic period. This underscores the need to address mental health alongside the broader structural and healthcare conditions residents face in their communities. Rather than applying a one-size-fits-all approach, public health initiatives should tailor interventions to local healthcare access and neighborhood needs. By integrating physical and mental health support, NYC can develop more effective strategies to reduce long-term health disparities.
+
+### Data limitation
+Although these data sets helped us take a closer look at this research question, several data limitations remain in this analysis:
+
+1. **Model-based estimates**: CDC PLACES provides model-based estimates rather than direct clinical measurements of obesity and depression. Therefore, the results may not fully reflect the actual health conditions of individuals in each neighborhood.
+
+2. **Limited proxy for healthcare access**: This analysis used the uninsured rate as a proxy for healthcare access. However, having health insurance does not necessarily guarantee that residents can easily access healthcare services, as factors such as transportation, out-of-pocket costs, and the availability of local medical facilities also play important roles.
+
+3. **Geographic boundary changes**: Changes in census tract boundaries over time made it difficult to compare the exact same geographic areas across different years. Although geographic matching methods were applied, minor spatial inconsistencies may still remain.
+
+4. **Ecological fallacy and lack of causality**: This study focused on neighborhood-level associations, so the results cannot establish individual-level relationships or causal direction between depression and obesity.
+
+5. **Omitted confounding variables**: This analysis primarily examined the bivariate relationship between depression and obesity without controlling for other socioeconomic, demographic, or environmental factors (such as income, education, food environment, and physical activity infrastructure) that may simultaneously influence both health outcomes.
+
+### Future research
+For future research, it could include more factors that may affect the relationship between depression and adult obesity, such as household income, education level, access to healthy food, and opportunities for physical activity. By including these factors in statistical models, researchers could better understand whether the relationship between depression and obesity remains after considering other possible influences.
+
+In addition, future studies could use more indicators to measure healthcare access instead of only using uninsured rates. For example, the number of primary care doctors, availability of mental health services, and healthcare costs could provide a clearer understanding of healthcare access across NYC neighborhoods.
+
+Finally, future research could use individual-level data collected over several years to better understand how depression and obesity are related over time. Researchers could also examine public health programs in areas with larger healthcare access gaps, such as parts of the Bronx, to identify possible ways to reduce health disparities across NYC.
+
+## Reference & Data sources
+Centers for Disease Control and Prevention. PLACES: Local Data for Better Health, Census Tract Data 2021 releases. [https://data.cdc.gov/d/373s-ayzu](https://data.cdc.gov/d/373s-ayzu)
+
+Centers for Disease Control and Prevention. PLACES: Local Data for Better Health, Census Tract Data 2023 releases. [https://data.cdc.gov/d/em5e-5hvn](https://data.cdc.gov/d/em5e-5hvn)
+
+Centers for Disease Control and Prevention. PLACES: Local Data for Better Health, Census Tract Data 2025 releases. [https://data.cdc.gov/d/cwsq-ngmh](https://data.cdc.gov/d/cwsq-ngmh)
+
+Lin, A. L., Vittinghoff, E., Olgin, J. E., Pletcher, M. J., & Marcus, G. M. (2021). Body weight changes during pandemic-related shelter-in-place in a longitudinal cohort study. JAMA Network Open, 4(3), e212536. [https://doi.org/10.1001/jamanetworkopen.2021.2536](https://doi.org/10.1001/jamanetworkopen.2021.2536)
+
+NYC Department of Health and Mental Hygiene (NYC DOHMH). (2020). NYC geography: UHF42.geo.json [Data set]. GitHub. [https://github.com/nycehs/NYC_geography/blob/master/UHF42.geo.json](https://github.com/nycehs/NYC_geography/blob/master/UHF42.geo.json)
+
+Roberts, R. E., Deleger, S., Strawbridge, W. J., & Kaplan, G. A. (2003). Prospective association between obesity and depression: Evidence from the Alameda County Study. International Journal of Obesity, 27(4), 514–521. [https://doi.org/10.1038/sj.ijo.0802204](https://doi.org/10.1038/sj.ijo.0802204)

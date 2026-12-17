@@ -31,10 +31,8 @@ In this project, I will analyze the relationship between obesity rate and depres
 
 ## Data integration
 ```{r}
-#| echo: false
 #| warning: false
 #| message: false
-#| include: false
 
 library(tidyverse)
 library(janitor)
@@ -114,7 +112,7 @@ panel <- bind_rows(d19, d21, d23) |>
 
 
 # Read UHF boundaries
-uhf <- sf::st_read("UHF42.geo.json") |>
+uhf <- sf::st_read("UHF42.geo.json", quiet = TRUE) |>
   sf::st_transform(2263) |>
   dplyr::filter(as.character(GEOCODE) != "0")
 
@@ -233,7 +231,6 @@ Finally, I used the integrated data to compare the relationship between depressi
 
 ## Exploratory Data Analysis
 ```{r}
-#| echo: false
 #| warning: false
 #| message: false
 
@@ -305,7 +302,6 @@ Although obesity prevalence and depression prevalence followed similar overall t
 ## Data Analysis & visualization
 ### Adult obesity prevalence in NYC
 ```{r}
-#| echo: false
 #| warning: false
 #| message: false
 #| fig-width: 10
@@ -367,7 +363,6 @@ chg |>
 Before analyzing the relationship between obesity and depression, I’d like to explore how adult obesity prevalence changed across UHF areas before, during, and after the COVID-19 pandemic. As shown in Figure 1, blue, gray, and red represent 2019, 2021, and 2023, respectively. The results showed that **obesity prevalence increased in 32 UHF areas from 2019 to 2021**, followed by a decline after the pandemic. In addition, **32 UHF areas had lower obesity prevalence in 2023 than in 2019**. Hunts Point–Mott Haven in the South Bronx had the highest adult obesity prevalence, while Lower Manhattan had the lowest.
 
 ```{r}
-#| echo: false
 #| warning: false
 #| message: false
 
@@ -418,7 +413,6 @@ To better understand how obesity rates change in each UHF area before and after 
 
 ### Relationship between adult obesity prevalence and depression prevalence in NYC
 ```{r}
-#| echo: false
 #| warning: false
 #| message: false
 
@@ -484,7 +478,6 @@ Overall, these patterns suggest that the relationship between depression and obe
 
 ### The change of the relationship between depression and obesity across healthcare access groups
 ```{r}
-#| echo: false
 #| warning: false
 #| message: false
 
@@ -595,3 +588,9 @@ Lin, A. L., Vittinghoff, E., Olgin, J. E., Pletcher, M. J., & Marcus, G. M. (202
 NYC Department of Health and Mental Hygiene (NYC DOHMH). (2020). NYC geography: UHF42.geo.json [Data set]. GitHub. [https://github.com/nycehs/NYC_geography/blob/master/UHF42.geo.json](https://github.com/nycehs/NYC_geography/blob/master/UHF42.geo.json)
 
 Roberts, R. E., Deleger, S., Strawbridge, W. J., & Kaplan, G. A. (2003). Prospective association between obesity and depression: Evidence from the Alameda County Study. International Journal of Obesity, 27(4), 514–521. [https://doi.org/10.1038/sj.ijo.0802204](https://doi.org/10.1038/sj.ijo.0802204)
+
+::: {.callout-note title="AI Usage Statement" collapse="true"}
+
+ChatGPT was used to help write the code in this project, but all non-code text was generated without the use of any Generative AI tools. Additionally, ChatGPT was used to provide additional background information on the topic and to brainstorm ideas for the final open-ended prompt.
+
+:::
